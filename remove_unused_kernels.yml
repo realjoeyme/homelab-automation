@@ -1,0 +1,142 @@
+---
+- name: Remove kernels older than the running kernel on APT hosts
+  hosts: servers
+  become: true
+  gather_facts: true
+  gather_subset:
+    - '!all'
+    - '!min'
+    - pkg_mgr
+    - virtualization_type
+
+  tasks:
+    - name: Plan and validate old kernel removal
+      when:
+        - ansible_facts.pkg_mgr == 'apt'
+        - ansible_facts.virtualization_type not in ['lxc', 'lxd', 'incus', 'docker', 'podman', 'containerd', 'systemd-nspawn', 'openvz']
+      block:
+        - name: Identify running, newer, pinned, and older kernels
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_facts.discovered_interpreter_python | default('/usr/bin/python3') }}"
+              - -c
+              - |
+                import json
+                import os
+                import re
+                import subprocess
+                from pathlib import Path
+
+                release = r"[0-9][0-9a-z.+~]*-[0-9a-z][0-9a-z.+~-]*"
+                image = re.compile(
+                    rf"(?:linux-image-(?:unsigned-)?|(?:proxmox|pve)-kernel-)"
+                    rf"({release})"
+                )
+                companion = re.compile(
+                    rf"(?:linux-(?:modules-extra|modules|headers|tools|buildinfo)|"
+                    rf"linux-main-modules-(?:zfs|v4l2loopback)|"
+                    rf"(?:proxmox|pve)-headers)-({release})"
+                )
+                running = os.uname().release
+                installed_images = {}
+                companions = {}
+                packages = subprocess.check_output(
+                    ["dpkg-query", "-W", "-f=${Package}\t${db:Status-Status}\t${db:Status-Want}\n"],
+                    text=True,
+                )
+                for line in packages.splitlines():
+                    name, status, wanted = line.split("\t")
+                    if status != "installed":
+                        continue
+                    match = image.fullmatch(name)
+                    if match:
+                        installed_images[name] = (
+                            match[1].removesuffix("-signed"), wanted == "hold"
+                        )
+                    else:
+                        match = companion.fullmatch(name)
+                        if match:
+                            companions[name] = (match[1], wanted == "hold")
+
+                if running not in {version for version, _ in installed_images.values()}:
+                    raise SystemExit(f"No installed kernel image matches running kernel {running}")
+
+                protected = {running}
+                for filename in (
+                    "pve-efiboot-manual-kernels",
+                    "proxmox-boot-pin",
+                    "next-boot-pin",
+                ):
+                    path = Path("/etc/kernel") / filename
+                    if path.is_file():
+                        protected.update(path.read_text().split())
+                protected.update(
+                    version for version, held in installed_images.values() if held
+                )
+                older = set()
+                for version, _ in installed_images.values():
+                    comparison = subprocess.run(
+                        ["dpkg", "--compare-versions", version, "lt", running]
+                    )
+                    if comparison.returncode not in (0, 1):
+                        comparison.check_returncode()
+                    if comparison.returncode == 0 and version not in protected:
+                        older.add(version)
+
+                candidates = sorted(
+                    name for name, (version, held) in
+                    (installed_images | companions).items()
+                    if version in older and not held
+                )
+                print(json.dumps({
+                    "running": running,
+                    "retained": sorted({version for version, _ in installed_images.values()} - older),
+                    "purge": candidates,
+                }))
+          register: kernel_plan_result
+          changed_when: false
+          check_mode: false
+
+        - name: Show kernel retention and purge plan
+          ansible.builtin.debug:
+            var: kernel_plan
+          vars:
+            kernel_plan: "{{ kernel_plan_result.stdout | from_json }}"
+
+        - name: Validate the APT transaction and purge approved kernel packages
+          vars:
+            kernel_packages: "{{ (kernel_plan_result.stdout | from_json).purge }}"
+          when: kernel_packages | length > 0
+          block:
+            - name: Simulate the purge even in check mode
+              ansible.builtin.command:
+                argv: "{{ ['apt-get', '--simulate', 'purge', '--'] + kernel_packages }}"
+              environment:
+                LC_ALL: C
+              register: kernel_purge_preview
+              changed_when: false
+              check_mode: false
+
+            - name: Abort if APT plans any additional package changes
+              vars:
+                apt_preview_changes: >-
+                  {{ kernel_purge_preview.stdout_lines
+                     | select('match', '^(Inst|Conf|Remv|Purg) ')
+                     | map('split')
+                     | list }}
+                apt_preview_purges: >-
+                  {{ apt_preview_changes | selectattr('0', 'equalto', 'Purg')
+                     | map(attribute='1') | map('split', ':') | map('first') | list }}
+              ansible.builtin.assert:
+                that:
+                  - apt_preview_changes | length == apt_preview_purges | length
+                  - apt_preview_purges | difference(kernel_packages) | length == 0
+                  - kernel_packages | difference(apt_preview_purges) | length == 0
+                fail_msg: "APT's simulated changes differ from the kernel purge plan {{ apt_preview_changes }}"
+
+            - name: Purge the validated kernel packages
+              ansible.builtin.command:
+                argv: "{{ ['apt-get', '--assume-yes', 'purge', '--'] + kernel_packages }}"
+              environment:
+                LC_ALL: C
+              when: not ansible_check_mode

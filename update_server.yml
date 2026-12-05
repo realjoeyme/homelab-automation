@@ -1,0 +1,53 @@
+- name: Update standard Ubuntu systems and managed LXCs
+  hosts: "servers:!pve_hypervisor:!backup_nodes:!pve1.lan"
+  become: true
+
+  tasks:
+    - name: Update package cache and perform dist-upgrade
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+
+    - name: Remove unused packages and purge their configuration files
+      ansible.builtin.apt:
+        autoremove: true
+        purge: true
+
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required_file
+
+    - name: Report reboot requirement
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'A manual reboot is required.'
+             if reboot_required_file.stat.exists
+             else 'No reboot is required.' }}
+
+- name: Update Proxmox Backup Server
+  hosts: "backup_nodes:!pve_hypervisor:!pve1.lan"
+  become: true
+
+  tasks:
+    - name: Update package cache and perform dist-upgrade
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+
+    - name: Remove unused packages and purge their configuration files
+      ansible.builtin.apt:
+        autoremove: true
+        purge: true
+
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required_file
+
+    - name: Report reboot requirement
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'A manual reboot is required.'
+             if reboot_required_file.stat.exists
+             else 'No reboot is required.' }}

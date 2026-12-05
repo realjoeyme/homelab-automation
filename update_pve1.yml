@@ -1,0 +1,32 @@
+- name: Update the production Proxmox hypervisor manually
+  hosts: "pve_hypervisor:&pve1.lan"
+  gather_facts: false
+  become: true
+
+  pre_tasks:
+    - name: Require explicit confirmation for the PVE update
+      ansible.builtin.assert:
+        that:
+          - (pve_update_confirm | default(false)) | bool
+        fail_msg: >-
+          PVE update requires approval for this maintenance run.
+          Set pve_update_confirm=true to confirm.
+        success_msg: PVE update explicitly confirmed.
+
+  tasks:
+    - name: Update package cache and perform dist-upgrade
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required_file
+
+    - name: Report reboot requirement
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'A manual reboot is required; it has not been performed.'
+             if reboot_required_file.stat.exists
+             else 'No reboot is required.' }}
