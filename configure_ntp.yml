@@ -1,16 +1,9 @@
 ---
-# Add new Ubuntu hosts under [ubuntu_nodes] in the private INI inventory.
-# Set ntp_servers in private group_vars/ubuntu_nodes.yml or Semaphore extra variables:
-# ntp_servers: [time-a.example.invalid, time-b.example.invalid]
-# Without a limit, the play runs on every ubuntu_nodes member. For one host:
-# ansible-playbook -i INVENTORY configure_ntp.yml --limit NEW_UBUNTU_HOST
 - name: Configure Ubuntu time synchronization
   hosts: ubuntu_nodes
   become: true
 
   vars:
-    # The Ubuntu chronyd AppArmor profile permits reads under /etc/chrony.
-    # This root-only candidate sits outside the active configuration directories.
     chrony_validate: >-
       /bin/sh -ec '
       candidate=$(mktemp /etc/chrony/.ansible-validate.XXXXXXXX);
