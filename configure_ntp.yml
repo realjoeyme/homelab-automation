@@ -1,9 +1,11 @@
 ---
-# Put ntp_servers in private inventory/group vars or Semaphore extra variables:
+# Add new Ubuntu hosts under [ubuntu_nodes] in the private INI inventory.
+# Set ntp_servers in private group_vars/ubuntu_nodes.yml or Semaphore extra variables:
 # ntp_servers: [time-a.example.invalid, time-b.example.invalid]
-# Run: ansible-playbook -i INVENTORY configure_ntp.yml --limit NEW_UBUNTU_HOST
+# Without a limit, the play runs on every ubuntu_nodes member. For one host:
+# ansible-playbook -i INVENTORY configure_ntp.yml --limit NEW_UBUNTU_HOST
 - name: Configure Ubuntu time synchronization
-  hosts: servers
+  hosts: ubuntu_nodes
   become: true
 
   tasks:
