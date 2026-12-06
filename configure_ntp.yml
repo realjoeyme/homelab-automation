@@ -8,6 +8,18 @@
   hosts: ubuntu_nodes
   become: true
 
+  vars:
+    # The Ubuntu chronyd AppArmor profile permits reads under /etc/chrony.
+    # This root-only candidate sits outside the active configuration directories.
+    chrony_validate: >-
+      /bin/sh -ec '
+      candidate=$(mktemp /etc/chrony/.ansible-validate.XXXXXXXX);
+      trap "rm -f -- \"$candidate\"" EXIT;
+      trap "exit 1" HUP INT TERM;
+      cat -- "$1" > "$candidate";
+      /usr/sbin/chronyd -p -f "$candidate"
+      ' chrony-validate %s
+
   tasks:
     - name: Check the target and required time sources
       ansible.builtin.assert:
@@ -40,7 +52,7 @@
         owner: root
         group: root
         mode: '0644'
-        validate: /usr/sbin/chronyd -p -f %s
+        validate: "{{ chrony_validate }}"
         content: |
           {% for server in ntp_servers %}
           server {{ server }} iburst
@@ -51,7 +63,7 @@
       ansible.builtin.replace:
         path: /etc/chrony/chrony.conf
         regexp: '^[ \t]*(?:pool|server|peer)[ \t]+[^\n]*\n?'
-        validate: /usr/sbin/chronyd -p -f %s
+        validate: "{{ chrony_validate }}"
       notify: Restart chrony
 
     - name: Load the configured source directory
@@ -59,7 +71,7 @@
         path: /etc/chrony/chrony.conf
         regexp: '^[ \t]*sourcedir[ \t]+/etc/chrony/sources\.d[ \t]*$'
         line: sourcedir /etc/chrony/sources.d
-        validate: /usr/sbin/chronyd -p -f %s
+        validate: "{{ chrony_validate }}"
       notify: Restart chrony
 
     - name: Enable and start chrony
