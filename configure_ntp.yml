@@ -1,0 +1,73 @@
+---
+# Put ntp_servers in private inventory/group vars or Semaphore extra variables:
+# ntp_servers: [time-a.example.invalid, time-b.example.invalid]
+# Run: ansible-playbook -i INVENTORY configure_ntp.yml --limit NEW_UBUNTU_HOST
+- name: Configure Ubuntu time synchronization
+  hosts: servers
+  become: true
+
+  tasks:
+    - name: Check the target and required time sources
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ntp_servers is defined
+          - ntp_servers is sequence and ntp_servers is not string and ntp_servers is not mapping
+          - ntp_servers | length == 2
+          - ntp_servers | unique | length == 2
+          - ntp_servers | select('string') | list | length == 2
+          - ntp_servers | select('match', '^[A-Za-z0-9][A-Za-z0-9.:-]*\Z') | list | length == 2
+        fail_msg: Supply two distinct NTP hostnames or addresses for this Ubuntu server.
+
+    - name: Install chrony
+      ansible.builtin.apt:
+        name: chrony
+        state: present
+
+    - name: Create the time source directory
+      ansible.builtin.file:
+        path: /etc/chrony/sources.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Configure the two NTP servers in place of the Ubuntu pools
+      ansible.builtin.copy:
+        dest: /etc/chrony/sources.d/ubuntu-ntp-pools.sources
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/sbin/chronyd -p -f %s
+        content: |
+          {% for server in ntp_servers %}
+          server {{ server }} iburst
+          {% endfor %}
+      notify: Restart chrony
+
+    - name: Remove inline time sources used by older Ubuntu package configurations
+      ansible.builtin.replace:
+        path: /etc/chrony/chrony.conf
+        regexp: '^[ \t]*(?:pool|server|peer)[ \t]+[^\n]*\n?'
+        validate: /usr/sbin/chronyd -p -f %s
+      notify: Restart chrony
+
+    - name: Load the configured source directory
+      ansible.builtin.lineinfile:
+        path: /etc/chrony/chrony.conf
+        regexp: '^[ \t]*sourcedir[ \t]+/etc/chrony/sources\.d[ \t]*$'
+        line: sourcedir /etc/chrony/sources.d
+        validate: /usr/sbin/chronyd -p -f %s
+      notify: Restart chrony
+
+    - name: Enable and start chrony
+      ansible.builtin.systemd_service:
+        name: chrony
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart chrony
+      ansible.builtin.systemd_service:
+        name: chrony
+        state: restarted
